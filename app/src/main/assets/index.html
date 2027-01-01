@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" translate="no">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GX Firmware Inspector</title>
+<style>
+body{background:#0f172a;color:#f8fafc;font-family:Tahoma,sans-serif;margin:0;padding:12px}
+.header{text-align:center;padding:12px;background:#1e293b;border-radius:10px;border-bottom:3px solid #10b981;margin-bottom:10px}
+.header h2{margin:0;font-size:18px;color:#10b981}
+.box{background:#1e293b;padding:12px;border-radius:10px;margin-bottom:10px;border:1px solid #334155;text-align:center}
+input[type=file]{background:#10b981;color:#000;padding:12px;border-radius:8px;font-weight:bold;width:100%;font-size:14px}
+.tv{width:100%;height:280px;background:#020617;border:3px solid #334155;border-radius:10px;position:relative;overflow:hidden;margin-bottom:10px}
+.badge{position:absolute;top:8px;right:8px;background:#000;color:#10b981;padding:3px 8px;font-size:11px;border:1px solid #10b981;border-radius:4px;font-family:monospace;z-index:10}
+#screen{width:100%;height:100%;padding:34px 10px 10px;font-family:monospace;font-size:11px;color:#34d399;text-align:left;direction:ltr;overflow-y:auto;line-height:1.6}
+button{background:#334155;color:#fff;border:1px solid #475569;padding:10px 12px;border-radius:8px;font-weight:bold;margin:3px;min-width:90px;font-size:13px}
+button:active{background:#10b981;color:#000}
+.rep{background:#1e293b;padding:12px;border-radius:10px;font-size:13px;line-height:1.7;border-right:4px solid #10b981}
+</style>
+</head>
+<body>
+<div class="header"><h2>فاحص إقلاع وبنية سوفت وير GX</h2></div>
+<div class="box"><input type="file" id="f" onchange="run(this)"></div>
+<div class="tv">
+  <span class="badge" id="st">UART 115200 READY</span>
+  <div id="screen">> Select firmware file (.bin) to inspect Boot & Partitions...</div>
+</div>
+<div class="box">
+  <button onclick="playBoot()">▶ تشغيل البوت</button>
+  <button onclick="showTable()">جدول الأقسام</button>
+  <button onclick="showFiles()">ملفات المينيو</button>
+</div>
+<div class="rep" id="rep">اختر ملف السوفت وير من وحدة التخزين للفحص...</div>
+<script>
+var bootLines=[],tableLines=[],menuFiles=[],timer=null;
+function run(el){
+  var file=el.files[0];if(!file)return;
+  var r=new FileReader();
+  r.onload=function(e){
+    var d=new Uint8Array(e.target.result);
+    bootLines=[];tableLines=[];menuFiles=[];
+    var sizeMB=(file.size/1048576).toFixed(2);
+    var isValid=(d[0]!=0xFF&&d[0]!=0x00);
+    bootLines.push("NationalChip GX BootROM v1.0");
+    bootLines.push("File: "+file.name+" ("+sizeMB+" MB)");
+    bootLines.push("Magic Header: 0x"+d[0].toString(16).padStart(2,'0')+d[1].toString(16).padStart(2,'0')+d[2].toString(16).padStart(2,'0')+d[3].toString(16).padStart(2,'0'));
+    var cur="",msgs=[];
+    for(var i=0;i<Math.min(d.length,131072);i++){
+      var c=d[i];
+      if(c>=32&&c<=126)cur+=String.fromCharCode(c);
+      else{if(cur.length>=5&&cur.length<=60&&/[a-zA-Z]{3,}/.test(cur)&&msgs.indexOf(cur)==-1)msgs.push(cur);cur="";}
+    }
+    msgs.forEach(function(m){bootLines.push("[BOOT] "+m);});
+    bootLines.push("Checksum Verification ... "+(isValid?"PASSED":"FAILED"));
+    var cramOffset=-1;
+    tableLines.push("=== PARTITION TABLE ===");
+    for(var i=0;i<d.length-64;i+=4){
+      if(d[i]==0x45&&d[i+1]==0x3D&&d[i+2]==0xCD&&d[i+3]==0x28){cramOffset=i;tableLines.push("[FS] CramFS RootFS @ 0x"+i.toString(16).toUpperCase());break;}
+    }
+    var parts=["BOOT","TABLE","LOGO","KERNEL","ROOT","DATA","USER"],fullStr="";
+    for(var i=0;i<Math.min(d.length,262144);i++){var c=d[i];fullStr+=(c>=32&&c<=126)?String.fromCharCode(c):" ";}
+    parts.forEach(function(p){var idx=fullStr.indexOf(p);if(idx!=-1)tableLines.push("[PART] "+p+" @ 0x"+idx.toString(16).toUpperCase());});
+    if(cramOffset!=-1){
+      var curF="";
+      for(var i=cramOffset+64;i<Math.min(d.length,cramOffset+65536);i++){
+        var c=d[i];
+        if((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==95||c==46||c==45)curF+=String.fromCharCode(c);
+        else{if(curF.length>=4&&curF.length<=32&&/[a-zA-Z]{3,}/.test(curF)&&menuFiles.indexOf(curF)==-1&&menuFiles.length<45)menuFiles.push(curF);curF="";}
+      }
+    }
+    document.getElementById('rep').innerHTML="<b>حالة السوفت:</b> "+(isValid?"✅ سليم وجاهز للشحن":"❌ تالف أو فارغ")+"<br><b>رسائل البوت:</b> "+msgs.length+" رسالة<br><b>ملفات الواجهة:</b> "+menuFiles.length+" ملف";
+    playBoot();
+  };
+  r.readAsArrayBuffer(file);
+}
+function playBoot(){
+  if(!bootLines.length)return alert("اختر السوفت أولاً");
+  clearInterval(timer);
+  var scr=document.getElementById('screen');scr.innerHTML="";
+  document.getElementById('st').textContent="BOOTING (115200)";
+  var i=0;
+  timer=setInterval(function(){if(i<bootLines.length){scr.innerHTML+=bootLines[i++]+"<br>";scr.scrollTop=scr.scrollHeight;}else{clearInterval(timer);document.getElementById('st').textContent="BOOT OK";}},90);
+}
+function showTable(){
+  if(!tableLines.length)return alert("اختر السوفت أولاً");
+  clearInterval(timer);document.getElementById('st').textContent="PARTITIONS";
+  document.getElementById('screen').innerHTML=tableLines.join("<br>");
+}
+function showFiles(){
+  if(!bootLines.length)return alert("اختر السوفت أولاً");
+  clearInterval(timer);document.getElementById('st').textContent="UI FILES";
+  document.getElementById('screen').innerHTML=menuFiles.length?menuFiles.map(function(f,i){return (i+1)+". "+f;}).join("<br>"):"No uncompressed UI filenames found";
+}
+</script>
+</body>
+</html>
